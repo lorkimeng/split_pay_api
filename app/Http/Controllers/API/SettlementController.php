@@ -59,7 +59,7 @@ class SettlementController extends Controller
                 if ($scope === 'group') {
                     $baseScopeFilter['group_id'] = ['$nin' => [null, '']];
                 } elseif ($scope === 'personal') {
-                    $baseScopeFilter['group_id'] = null;
+                    $baseScopeFilter['group_id'] = ['$in' => [null, '']];
                 }
             }
 
@@ -67,17 +67,20 @@ class SettlementController extends Controller
             $page    = max(1, (int) ($request->page ?? 1));
             $skip    = ($page - 1) * $perPage;
 
-            // Calculate debt summary only on first page
             $debtSummaryData = $page === 1
                 ? $this->calculateUserDebtsAggregate($userIdString, $userObjectId, $baseScopeFilter)
                 : null;
 
+            $orConditions = [
+                ['payer_id'    => ['$in' => [$userObjectId, $userIdString]]],
+                ['receiver_id' => ['$in' => [$userObjectId, $userIdString]]],
+            ];
+            if (!empty($userGroupIdCandidates)) {
+                $orConditions[] = ['group_id' => ['$in' => $userGroupIdCandidates]];
+            }
+
             $matchStage = array_merge($baseScopeFilter, [
-                '$or' => [
-                    ['group_id'    => ['$in' => $userGroupIdCandidates]],
-                    ['payer_id'    => ['$in' => [$userObjectId, $userIdString]]],
-                    ['receiver_id' => ['$in' => [$userObjectId, $userIdString]]],
-                ],
+                '$or' => $orConditions,
             ]);
 
             if ($request->filled('wallet_id')) {
@@ -125,12 +128,12 @@ class SettlementController extends Controller
                 'message' => 'ទាញយកទិន្នន័យការទូទាត់ (Settlements) បានជោគជ័យ',
                 'data'    => [
                     'summary'      => $debtSummaryData['summary'] ?? null,
-                    'i_owe'        => $debtSummaryData['i_owe'] ?? null,
-                    'owed_to_me'   => $debtSummaryData['owed_to_me'] ?? null,
+                    'i_owe'        => $debtSummaryData['i_owe'] ?? [],
+                    'owed_to_me'   => $debtSummaryData['owed_to_me'] ?? [],
                     'current_page' => $page,
                     'per_page'     => $perPage,
                     'total'        => $total,
-                    'last_page'    => (int) ceil($total / $perPage),
+                    'last_page'    => $total > 0 ? (int) ceil($total / $perPage) : 1,
                     'data'         => $items,
                 ],
             ], 200);
@@ -163,15 +166,16 @@ class SettlementController extends Controller
         $incrementAmount = 0.0;
 
         try {
-            $authUserId = (string) $request->user()->_id;
+            $authUserId = $this->idToString($request->user()->_id);
 
             $rawExpId = $request->input('expense_id');
             if (is_array($rawExpId)) {
                 $rawExpId = $rawExpId['$oid'] ?? $rawExpId['_id'] ?? null;
             }
+            $cleanedExpId = $this->idToString($rawExpId);
 
             $request->merge([
-                'expense_id' => is_string($rawExpId) && trim($rawExpId) !== '' ? trim($rawExpId) : null,
+                'expense_id' => $cleanedExpId !== '' ? $cleanedExpId : null,
             ]);
 
             $validated = $request->validate([
@@ -189,8 +193,10 @@ class SettlementController extends Controller
                 'amount.min'            => 'ចំនួនទឹកប្រាក់ទូទាត់ត្រូវតែធំជាង 0។',
             ]);
 
-            $payerIdStr    = (string) $validated['payer_id'];
-            $receiverIdStr = (string) $validated['receiver_id'];
+            $payerIdStr    = trim((string) $validated['payer_id']);
+            $receiverIdStr = trim((string) $validated['receiver_id']);
+            $payerObjId    = new ObjectId($payerIdStr);
+            $receiverObjId = new ObjectId($receiverIdStr);
 
             if ($authUserId !== $payerIdStr && $authUserId !== $receiverIdStr) {
                 return response()->json([
@@ -199,8 +205,10 @@ class SettlementController extends Controller
                 ], 403);
             }
 
-            $groupIdStr     = !empty($validated['group_id']) ? (string) $validated['group_id'] : null;
-            $walletIdStr    = ($groupIdStr && !empty($validated['wallet_id'])) ? (string) $validated['wallet_id'] : null;
+            $groupIdStr     = !empty($validated['group_id']) ? trim((string) $validated['group_id']) : null;
+            $groupObjId     = $groupIdStr ? new ObjectId($groupIdStr) : null;
+            $walletIdStr    = ($groupIdStr && !empty($validated['wallet_id'])) ? trim((string) $validated['wallet_id']) : null;
+            $walletObjId    = $walletIdStr ? new ObjectId($walletIdStr) : null;
             $settlementType = strtoupper($validated['settlement_type'] ?? ($walletIdStr ? 'GROUP_SETTLEMENT' : 'DEBT_PAYMENT'));
             $currency       = strtoupper($validated['currency'] ?? 'KHR');
             $amount         = round((float) $validated['amount'], 2);
@@ -209,8 +217,8 @@ class SettlementController extends Controller
                 ? Carbon::parse($validated['settled_at'])
                 : Carbon::now();
 
-            if ($groupIdStr) {
-                $group = Group::where('_id', new ObjectId($groupIdStr))
+            if ($groupObjId) {
+                $group = Group::where('_id', $groupObjId)
                     ->where('is_active', true)
                     ->first();
 
@@ -225,13 +233,13 @@ class SettlementController extends Controller
             // Prevent duplicate click within 5 seconds
             $duplicateQuery = Settlement::where('is_active', true)
                 ->where('status', 'COMPLETED')
-                ->where('payer_id', new ObjectId($payerIdStr))
-                ->where('receiver_id', new ObjectId($receiverIdStr))
+                ->where('payer_id', $payerObjId)
+                ->where('receiver_id', $receiverObjId)
                 ->where('amount', $amount)
                 ->where('created_at', '>=', Carbon::now()->subSeconds(5));
 
-            if ($groupIdStr) {
-                $duplicateQuery->where('group_id', new ObjectId($groupIdStr));
+            if ($groupObjId) {
+                $duplicateQuery->where('group_id', $groupObjId);
             } else {
                 $duplicateQuery->whereNull('group_id');
             }
@@ -246,8 +254,8 @@ class SettlementController extends Controller
             $updatedWallet = null;
 
             // If GROUP_SETTLEMENT with wallet -> increment wallet balance
-            if ($walletIdStr) {
-                $wallet = Wallet::where('_id', new ObjectId($walletIdStr))->first();
+            if ($walletObjId) {
+                $wallet = Wallet::where('_id', $walletObjId)->first();
                 if (!$wallet) {
                     return response()->json([
                         'status'  => false,
@@ -268,16 +276,16 @@ class SettlementController extends Controller
                 $expenseObjectId = new ObjectId($validated['expense_id']);
             }
 
-            // 2. Fallback: if expense_id is not provided, find unsettled expense between payer and receiver
+            // 2. Fallback: find unsettled expense between payer and receiver (support ObjectId & string)
             if ($expenseObjectId === null) {
                 $unsettledQuery = Expense::where('is_active', true)
                     ->where('is_settled', false)
                     ->whereNull('wallet_id')
-                    ->where('paid_by', $receiverIdStr)
-                    ->where('splits.user_id', $payerIdStr);
+                    ->whereIn('paid_by', [$receiverObjId, $receiverIdStr])
+                    ->whereIn('splits.user_id', [$payerObjId, $payerIdStr]);
 
-                if ($groupIdStr) {
-                    $unsettledQuery->where('group_id', $groupIdStr);
+                if ($groupObjId) {
+                    $unsettledQuery->whereIn('group_id', [$groupObjId, $groupIdStr]);
                 } else {
                     $unsettledQuery->where(function ($q) {
                         $q->whereNull('group_id')->orWhere('group_id', '');
@@ -286,7 +294,7 @@ class SettlementController extends Controller
 
                 $matchedExpense = $unsettledQuery->orderBy('paid_at', 'asc')->first(['_id']);
                 if ($matchedExpense) {
-                    $hexId = (string) $matchedExpense->_id;
+                    $hexId = $this->idToString($matchedExpense->_id);
                     if (preg_match('/^[a-f\d]{24}$/i', $hexId)) {
                         $expenseObjectId = new ObjectId($hexId);
                     }
@@ -295,11 +303,11 @@ class SettlementController extends Controller
 
             // Save to settlements collection with status = COMPLETED
             $settlement = Settlement::create([
-                'group_id'        => $groupIdStr ? new ObjectId($groupIdStr) : null,
-                'wallet_id'       => $walletIdStr ? new ObjectId($walletIdStr) : null,
+                'group_id'        => $groupObjId,
+                'wallet_id'       => $walletObjId,
                 'expense_id'      => $expenseObjectId,
-                'payer_id'        => new ObjectId($payerIdStr),
-                'receiver_id'     => new ObjectId($receiverIdStr),
+                'payer_id'        => $payerObjId,
+                'receiver_id'     => $receiverObjId,
                 'settled_at'      => $settledAt,
                 'settlement_type' => $settlementType,
                 'currency'        => $currency,
@@ -308,9 +316,9 @@ class SettlementController extends Controller
                 'is_active'       => true,
             ]);
 
-            $this->markRelatedExpenseAsSettled($expenseObjectId);
+            $this->markRelatedExpenseAsSettled($expenseObjectId, $payerIdStr);
 
-            $enriched = $this->findEnrichedSettlement((string) $settlement->_id);
+            $enriched = $this->findEnrichedSettlement($this->idToString($settlement->_id));
 
             return response()->json([
                 'status'  => true,
@@ -329,7 +337,7 @@ class SettlementController extends Controller
         } catch (MongoDriverException $e) {
             $this->rollbackWalletIncrement($walletIncremented, $targetWalletObjId, $incrementAmount);
             Log::error('MongoDB Error in SettlementController@store: ' . $e->getMessage(), [
-                'user_id' => $request->user()?->_id,
+                'user_id' => $this->idToString($request->user()?->_id),
                 'payload' => $request->all(),
             ]);
 
@@ -341,7 +349,7 @@ class SettlementController extends Controller
         } catch (Throwable $e) {
             $this->rollbackWalletIncrement($walletIncremented, $targetWalletObjId, $incrementAmount);
             Log::error('Error in SettlementController@store: ' . $e->getMessage(), [
-                'user_id' => $request->user()?->_id,
+                'user_id' => $this->idToString($request->user()?->_id),
                 'payload' => $request->all(),
                 'trace'   => $e->getTraceAsString(),
             ]);
@@ -376,6 +384,54 @@ class SettlementController extends Controller
     public function destroy(Request $request, string $id)
     {
         //
+    }
+
+    private function idToString($value): string
+    {
+        if ($value === null || $value === '') {
+            return '';
+        }
+
+        if (is_string($value) || is_numeric($value)) {
+            return trim((string) $value);
+        }
+
+        if (is_array($value)) {
+            if (isset($value['$oid'])) {
+                return trim((string) $value['$oid']);
+            }
+            if (isset($value['oid'])) {
+                return trim((string) $value['oid']);
+            }
+            return '';
+        }
+
+        if (is_object($value)) {
+            if ($value instanceof ObjectId) {
+                return trim((string) $value);
+            }
+            if (method_exists($value, '__toString')) {
+                return trim((string) $value);
+            }
+            if (method_exists($value, 'getValue')) {
+                return $this->idToString($value->getValue());
+            }
+            if (isset($value->oid)) {
+                return trim((string) $value->oid);
+            }
+            if (method_exists($value, 'jsonSerialize')) {
+                return $this->idToString($value->jsonSerialize());
+            }
+            $json = json_encode($value);
+            if ($json !== false) {
+                $decoded = json_decode($json, true);
+                if (is_string($decoded) || is_array($decoded)) {
+                    return $this->idToString($decoded);
+                }
+            }
+        }
+
+        return '';
     }
 
     protected function findEnrichedSettlement(string $id): ?array
@@ -765,7 +821,7 @@ class SettlementController extends Controller
     /**
      * Mark related expenses as settled and lock them from further modification
      */
-    private function markRelatedExpenseAsSettled(?ObjectId $expenseObjectId): void
+    private function markRelatedExpenseAsSettled(?ObjectId $expenseObjectId, string $payerIdStr = ''): void
     {
         if (!$expenseObjectId) {
             return;
@@ -779,44 +835,62 @@ class SettlementController extends Controller
             return;
         }
 
-        $paidBy = is_array($expense->paid_by)
-            ? ($expense->paid_by['$oid'] ?? '')
-            : (string) ($expense->paid_by ?? '');
+        $paidBy = $this->idToString($expense->paid_by);
+        $splits = (array) ($expense->splits ?? []);
 
-        $debtorIds = collect((array) ($expense->splits ?? []))
-            ->filter(function ($s) use ($paidBy) {
-                $uid = is_array($s['user_id'] ?? null)
-                    ? ($s['user_id']['$oid'] ?? '')
-                    : (string) ($s['user_id'] ?? '');
-                return $uid !== '' && $uid !== $paidBy && (float) ($s['amount'] ?? 0) > 0;
-            })
-            ->map(function ($s) {
-                return is_array($s['user_id'] ?? null)
-                    ? ($s['user_id']['$oid'] ?? '')
-                    : (string) ($s['user_id'] ?? '');
-            })
-            ->unique()
-            ->values();
-
-        if ($debtorIds->count() <= 1) {
+        if (empty($splits)) {
             Expense::where('_id', $expense->_id)->update(['is_settled' => true]);
             return;
         }
 
+        // Get all payer_ids who already have a COMPLETED settlement for this expense
         $settledPayerIds = Settlement::where('is_active', true)
             ->where('status', 'COMPLETED')
             ->whereIn('expense_id', [$expenseObjectId, (string) $expenseObjectId])
             ->get(['payer_id'])
-            ->map(function ($st) {
-                return is_array($st->payer_id)
-                    ? ($st->payer_id['$oid'] ?? '')
-                    : (string) ($st->payer_id ?? '');
-            })
+            ->map(fn($st) => $this->idToString($st->payer_id))
             ->filter()
-            ->unique();
+            ->unique()
+            ->values()
+            ->all();
 
-        if ($debtorIds->diff($settledPayerIds)->isEmpty()) {
-            Expense::where('_id', $expense->_id)->update(['is_settled' => true]);
+        if ($payerIdStr !== '' && !in_array($payerIdStr, $settledPayerIds, true)) {
+            $settledPayerIds[] = $payerIdStr;
         }
+
+        $nowIso = now()->toISOString();
+        $allDebtorsSettled = true;
+        $updatedSplits = [];
+
+        foreach ($splits as $split) {
+            $sid = $this->idToString($split['_id'] ?? '');
+            $uid = $this->idToString($split['user_id'] ?? '');
+            $amount = round((float) ($split['amount'] ?? 0), 2);
+            $isSettled = (bool) ($split['is_settled'] ?? false);
+            $settledAt = $split['settled_at'] ?? null;
+
+            $isPayerSelf = ($uid !== '' && $uid === $paidBy);
+            $isInSettledList = ($uid !== '' && in_array($uid, $settledPayerIds, true));
+
+            if ($isPayerSelf || $amount <= 0 || $isInSettledList) {
+                $isSettled = true;
+                $settledAt = $settledAt ?? $nowIso;
+            } else {
+                $allDebtorsSettled = false;
+            }
+
+            $updatedSplits[] = [
+                '_id'        => Expense::toBsonId($sid) ?? new ObjectId(),
+                'user_id'    => Expense::toBsonId($uid),
+                'amount'     => $amount,
+                'is_settled' => $isSettled,
+                'settled_at' => $settledAt,
+            ];
+        }
+
+        Expense::where('_id', $expense->_id)->update([
+            'is_settled' => $allDebtorsSettled,
+            'splits'     => $updatedSplits,
+        ]);
     }
 }

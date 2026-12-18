@@ -19,19 +19,24 @@ class AuthController extends Controller
             $request->all(),
             [
                 'username' => 'required|string|max:255|unique:mongodb.users,username',
-                'email' => 'required|string|email|max:255|unique:mongodb.users,email',
+                'email'    => 'required|string|email|max:255|unique:mongodb.users,email',
+                'contact'  => 'required|string|min:6|max:20|unique:mongodb.users,contact',
                 'password' => 'required|string|min:6|confirmed',
             ],
             [
-                'username.required' => 'សូមបញ្ចូលឈ្មោះអ្នកប្រើប្រាស់ (Username)។',
-                'username.max' => 'ឈ្មោះអ្នកប្រើប្រាស់មិនអាចលើសពី ២៥៥ តួអក្សរបានទេ។',
-                'username.unique' => 'ឈ្មោះអ្នកប្រើប្រាស់នេះត្រូវបានគេប្រើប្រាស់រួចហើយ។',
-                'email.required' => 'សូមបញ្ចូលអាសយដ្ឋានអ៊ីមែល។',
-                'email.email' => 'ទម្រង់អ៊ីមែលមិនត្រឹមត្រូវទេ។',
-                'email.max' => 'អ៊ីមែលមិនអាចលើសពី ២៥៥ តួអក្សរបានទេ។',
-                'email.unique' => 'អ៊ីមែលនេះត្រូវបានចុះឈ្មោះរួចហើយ។',
-                'password.required' => 'សូមបញ្ចូលពាក្យសម្ងាត់។',
-                'password.min' => 'ពាក្យសម្ងាត់ត្រូវមានយ៉ាងតិច ៦ តួអក្សរ។',
+                'username.required'  => 'សូមបញ្ចូលឈ្មោះអ្នកប្រើប្រាស់ (Username)។',
+                'username.max'       => 'ឈ្មោះអ្នកប្រើប្រាស់មិនអាចលើសពី ២៥៥ តួអក្សរបានទេ។',
+                'username.unique'    => 'ឈ្មោះអ្នកប្រើប្រាស់នេះត្រូវបានគេប្រើប្រាស់រួចហើយ។',
+                'email.required'     => 'សូមបញ្ចូលអាសយដ្ឋានអ៊ីមែល។',
+                'email.email'        => 'ទម្រង់អ៊ីមែលមិនត្រឹមត្រូវទេ។',
+                'email.max'          => 'អ៊ីមែលមិនអាចលើសពី ២៥៥ តួអក្សរបានទេ។',
+                'email.unique'       => 'អ៊ីមែលនេះត្រូវបានចុះឈ្មោះរួចហើយ។',
+                'contact.required'   => 'សូមបញ្ចូលលេខទូរស័ព្ទទំនាក់ទំនង។',
+                'contact.min'        => 'លេខទូរស័ព្ទត្រូវមានយ៉ាងតិច ៦ តួអក្សរ។',
+                'contact.max'        => 'លេខទូរស័ព្ទមិនអាចលើសពី ២០ តួអក្សរបានទេ។',
+                'contact.unique'     => 'លេខទូរស័ព្ទនេះត្រូវបានចុះឈ្មោះរួចហើយ។',
+                'password.required'  => 'សូមបញ្ចូលពាក្យសម្ងាត់។',
+                'password.min'       => 'ពាក្យសម្ងាត់ត្រូវមានយ៉ាងតិច ៦ តួអក្សរ។',
                 'password.confirmed' => 'ការបញ្ជាក់ពាក្យសម្ងាត់មិនត្រូវគ្នាទេ។',
             ]
         );
@@ -134,5 +139,4 @@ class AuthController extends Controller
             'message' => 'Logged out successfully',
         ], 200);
     }
-
 }

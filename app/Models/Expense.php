@@ -15,6 +15,7 @@ class Expense extends Model
         'group_id',
         'wallet_id',
         'paid_by',
+        'created_by',
         'description',
         'currency',
         'rate',
@@ -42,6 +43,7 @@ class Expense extends Model
         'group_id'     => ObjectId::class,
         'wallet_id'    => ObjectId::class,
         'paid_by'      => ObjectId::class,
+        'created_by' => ObjectId::class,
         'rate'         => 'float',
         'total_amount' => 'float',
         'paid_at'      => 'datetime',
@@ -52,30 +54,53 @@ class Expense extends Model
     /* -----------------------------------------------------------------
      |  Helper: Convert ID to MongoDB BSON ObjectId
      | ----------------------------------------------------------------- */
-    public static function toBsonId($value): mixed
+    public static function toBsonId($value): ?\MongoDB\BSON\ObjectId
     {
-        if (empty($value)) {
+        if ($value === null || $value === '') {
             return null;
         }
 
-        if ($value instanceof BsonObjectId) {
+        if ($value instanceof \MongoDB\BSON\ObjectId) {
             return $value;
         }
 
+        if (is_string($value)) {
+            $hex = trim($value);
+            return preg_match('/^[a-f0-9]{24}$/i', $hex)
+                ? new \MongoDB\BSON\ObjectId($hex)
+                : null;
+        }
+
         if (is_array($value) && isset($value['$oid'])) {
-            $value = $value['$oid'];
-        } elseif (is_object($value) && isset($value->{'$oid'})) {
-            $value = $value->{'$oid'};
+            $hex = trim((string) $value['$oid']);
+            return preg_match('/^[a-f0-9]{24}$/i', $hex)
+                ? new \MongoDB\BSON\ObjectId($hex)
+                : null;
         }
 
-        $str = trim((string) $value);
-        if ($str === '') {
-            return null;
+        if (is_object($value)) {
+            if (method_exists($value, 'getValue')) {
+                return self::toBsonId($value->getValue());
+            }
+
+            if (isset($value->oid)) {
+                return self::toBsonId($value->oid);
+            }
+
+            if (method_exists($value, 'jsonSerialize')) {
+                return self::toBsonId($value->jsonSerialize());
+            }
+
+            $json = json_encode($value);
+            if ($json !== false) {
+                $decoded = json_decode($json, true);
+                if (is_string($decoded) || is_array($decoded)) {
+                    return self::toBsonId($decoded);
+                }
+            }
         }
 
-        return preg_match('/^[a-f\d]{24}$/i', $str)
-            ? new BsonObjectId($str)
-            : $str;
+        return null;
     }
 
     /* -----------------------------------------------------------------
@@ -96,21 +121,33 @@ class Expense extends Model
         $this->attributes['paid_by'] = self::toBsonId($value);
     }
 
+    public function setCreatedByAttribute($value): void
+    {
+        $this->attributes['created_by'] = self::toBsonId($value);
+    }
+
     public function setSplitsAttribute($value): void
     {
-        if (!is_array($value)) {
-            $this->attributes['splits'] = [];
-            return;
+        $normalized = [];
+
+        foreach ((array) $value as $split) {
+            if (!is_array($split)) {
+                continue;
+            }
+
+            $splitId = self::toBsonId($split['_id'] ?? null) ?? new ObjectId();
+            $userId = self::toBsonId($split['user_id'] ?? null);
+
+            $normalized[] = [
+                '_id'        => $splitId,
+                'user_id'    => $userId,
+                'amount'     => round((float) ($split['amount'] ?? 0), 2),
+                'is_settled' => (bool) ($split['is_settled'] ?? false),
+                'settled_at' => $split['settled_at'] ?? null,
+            ];
         }
 
-        $formatted = array_map(function ($item) {
-            return [
-                'user_id' => self::toBsonId($item['user_id'] ?? null),
-                'amount'  => round((float) ($item['amount'] ?? 0), 2),
-            ];
-        }, $value);
-
-        $this->attributes['splits'] = array_values($formatted);
+        $this->attributes['splits'] = $normalized;
     }
 
     /* -----------------------------------------------------------------
